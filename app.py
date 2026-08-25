@@ -72,9 +72,77 @@ def health():
     }), 200
 
 
+def handle_route_exception(e, operation="unknown"):
+    print(f"Error in {operation}: {e}")
+    if isinstance(e, gemini_client.GeminiQuotaExceededError):
+        return jsonify({
+            "success": False,
+            "error": "AI_QUOTA_EXCEEDED",
+            "message": "Intervia AI is temporarily unavailable because the AI request limit has been reached. Your interview progress has been saved. Please try again shortly."
+        }), 429
+    elif isinstance(e, gemini_client.GeminiRateLimitedError):
+        return jsonify({
+            "success": False,
+            "error": "AI_RATE_LIMITED",
+            "message": "AI is temporarily busy. Your progress is saved. Try again."
+        }), 429
+    elif isinstance(e, RuntimeError):
+        msg = str(e)
+        if any(kw in msg.lower() for kw in ("configuration", "credentials", "api key", "not initialized")):
+            return jsonify({
+                "success": False,
+                "error": "AI_CONFIG_ERROR",
+                "message": "AI configuration is unavailable. Please check the server configuration."
+            }), 500
+        elif any(kw in msg.lower() for kw in ("connection", "network", "reach", "unavailable", "timeout")):
+            return jsonify({
+                "success": False,
+                "error": "NETWORK_ERROR",
+                "message": "Unable to reach the AI service. Check your connection and try again."
+            }), 503
+        else:
+            return jsonify({
+                "success": False,
+                "error": "SERVER_ERROR",
+                "message": "The AI service is temporarily unavailable. Please try again."
+            }), 503
+    else:
+        msg = str(e).lower()
+        if "429" in msg or "resource exhausted" in msg:
+            if any(k in msg for k in ("daily", "quota", "free tier", "limit exceeded")):
+                return jsonify({
+                    "success": False,
+                    "error": "AI_QUOTA_EXCEEDED",
+                    "message": "Intervia AI is temporarily unavailable because the AI request limit has been reached. Your interview progress has been saved. Please try again shortly."
+                }), 429
+            return jsonify({
+                "success": False,
+                "error": "AI_RATE_LIMITED",
+                "message": "AI is temporarily busy. Your progress is saved. Try again."
+            }), 429
+        elif any(kw in msg for kw in ("connection", "network", "reach", "unavailable", "timeout")):
+            return jsonify({
+                "success": False,
+                "error": "NETWORK_ERROR",
+                "message": "Unable to reach the AI service. Check your connection and try again."
+            }), 503
+        elif any(kw in msg for kw in ("config", "api key", "credentials")):
+            return jsonify({
+                "success": False,
+                "error": "AI_CONFIG_ERROR",
+                "message": "AI configuration is unavailable. Please check the server configuration."
+            }), 500
+        return jsonify({
+            "success": False,
+            "error": "UNKNOWN_ERROR",
+            "message": "Something went wrong while processing your request."
+        }), 500
+
+
 # ==========================================
 # RESUME ROUTES
 # ==========================================
+
 
 @app.route("/api/upload-resume", methods=["POST"])
 def upload_resume():
@@ -167,8 +235,8 @@ def parse_resume():
         return jsonify(parsed_json), 200
 
     except Exception as e:
-        print(f"Error in parse_resume: {e}")
-        return jsonify({"error": str(e)}), 500
+        return handle_route_exception(e, "parse_resume")
+
 
 
 @app.route("/api/generate-question-bank", methods=["POST"])
@@ -226,8 +294,8 @@ def generate_question_bank():
         }), 201
 
     except Exception as e:
-        print(f"Error in generate_question_bank: {e}")
-        return jsonify({"error": str(e)}), 500
+        return handle_route_exception(e, "generate_question_bank")
+
 
 
 # ==========================================
@@ -387,28 +455,59 @@ def submit_answer():
 
         active_q = response.data[0]
 
-        # 2. Resume context.
-        session_rec = supabase_client.get_interview_session(
-            session_id
-        )
-        resume_rec = supabase_client.get_resume(
-            session_rec["resume_id"]
-        )
+        # Check if this answer was already fully processed and evaluated
+        # (e.g. client disconnected before receiving success response)
+        if active_q["status"] == "done":
+            # Check if there is a pending (unanswered) follow-up for this question in transcript
+            followup_check = (
+                supabase_client.supabase
+                .table("transcript")
+                .select("*")
+                .eq("session_id", session_id)
+                .eq("question_bank_id", question_bank_id)
+                .is_("answer_text", "null")
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+            if followup_check.data:
+                return jsonify({
+                    "question_text": followup_check.data[0]["question_text"],
+                    "question_id": question_bank_id,
+                    "is_followup": True
+                }), 200
 
-        resume_context = json.dumps(
-            resume_rec.get("parsed_json") or {},
-            indent=2
-        )
+            # Otherwise, look for the active question or the next pending question
+            active_next = supabase_client.get_active_question(session_id)
+            if not active_next:
+                active_next = supabase_client.get_next_pending_question(session_id)
+                if active_next:
+                    supabase_client.update_question_status(active_next["id"], "active")
 
-        # 3. Determine whether this is answering a pre-created
-        # follow-up row.
-        pending_response = (
+            if active_next:
+                return jsonify({
+                    "question_text": active_next["seed_question"],
+                    "question_id": active_next["id"],
+                    "is_followup": False
+                }), 200
+
+            return jsonify({"session_complete": True}), 200
+
+        # 2. Resume context (minified for token savings)
+        session_rec = supabase_client.get_interview_session(session_id)
+        resume_rec = supabase_client.get_resume(session_rec["resume_id"])
+        resume_context = json.dumps(resume_rec.get("parsed_json") or {}, ensure_ascii=False)
+
+        # 3. Check for existing answered but unevaluated transcript rows.
+        # This happens when a previous attempt failed during Gemini evaluation.
+        existing_unevaluated = (
             supabase_client.supabase
             .table("transcript")
             .select("*")
             .eq("session_id", session_id)
             .eq("question_bank_id", question_bank_id)
-            .is_("answer_text", "null")
+            .not_.is_("answer_text", "null")
+            .is_("gemini_evaluation", "null")
             .order("created_at", desc=True)
             .limit(1)
             .execute()
@@ -418,34 +517,50 @@ def submit_answer():
         q_text = active_q["seed_question"]
         transcript_row_id = None
 
-        if pending_response.data:
-            is_followup = True
-            pending_row = pending_response.data[0]
-
-            q_text = pending_row["question_text"]
-            transcript_row_id = pending_row["id"]
-
-            # Fill the pending follow-up row.
-            (
+        if existing_unevaluated.data:
+            unevaluated_row = existing_unevaluated.data[0]
+            transcript_row_id = unevaluated_row["id"]
+            is_followup = unevaluated_row["is_followup"]
+            q_text = unevaluated_row["question_text"]
+        else:
+            # 3b. Normal path: check if we are answering a pre-created follow-up row.
+            pending_response = (
                 supabase_client.supabase
                 .table("transcript")
-                .update({"answer_text": answer_text})
-                .eq("id", transcript_row_id)
+                .select("*")
+                .eq("session_id", session_id)
+                .eq("question_bank_id", question_bank_id)
+                .is_("answer_text", "null")
+                .order("created_at", desc=True)
+                .limit(1)
                 .execute()
             )
 
-        else:
-            # Initial seed question.
-            new_row = supabase_client.insert_transcript_turn(
-                session_id=session_id,
-                question_bank_id=question_bank_id,
-                question_text=q_text,
-                answer_text=answer_text,
-                is_followup=False
-            )
+            if pending_response.data:
+                is_followup = True
+                pending_row = pending_response.data[0]
+                q_text = pending_row["question_text"]
+                transcript_row_id = pending_row["id"]
 
-            if new_row:
-                transcript_row_id = new_row["id"]
+                # Fill the pending follow-up row.
+                (
+                    supabase_client.supabase
+                    .table("transcript")
+                    .update({"answer_text": answer_text})
+                    .eq("id", transcript_row_id)
+                    .execute()
+                )
+            else:
+                # Initial seed question.
+                new_row = supabase_client.insert_transcript_turn(
+                    session_id=session_id,
+                    question_bank_id=question_bank_id,
+                    question_text=q_text,
+                    answer_text=answer_text,
+                    is_followup=False
+                )
+                if new_row:
+                    transcript_row_id = new_row["id"]
 
         # 4. Gemini evaluates answer.
         decision_result = gemini_client.decide_followup(
@@ -458,17 +573,9 @@ def submit_answer():
         )
 
         evaluation = decision_result.get("evaluation", "")
-        decision = decision_result.get(
-            "decision",
-            "NEXT_TOPIC"
-        )
-        next_question = (
-            decision_result.get("next_question") or ""
-        ).strip()
-        reasoning_tag = decision_result.get(
-            "reasoning_tag",
-            ""
-        )
+        decision = decision_result.get("decision", "NEXT_TOPIC")
+        next_question = (decision_result.get("next_question") or "").strip()
+        reasoning_tag = decision_result.get("reasoning_tag", "")
 
         # 5. Save Gemini evaluation.
         if transcript_row_id:
@@ -486,17 +593,12 @@ def submit_answer():
         # 6. Follow-up branch.
         if (
             decision == "CROSS_QUESTION"
-            and (
-                active_q.get("topic_question_count") or 0
-            ) < 2
+            and (active_q.get("topic_question_count") or 0) < 2
             and next_question
         ):
-            supabase_client.increment_topic_question_count(
-                question_bank_id
-            )
+            supabase_client.increment_topic_question_count(question_bank_id)
 
-            # Create the follow-up question first.
-            # answer_text MUST remain NULL until candidate answers it.
+            # Create the follow-up question first (answer_text stays NULL).
             supabase_client.insert_transcript_turn(
                 session_id=session_id,
                 question_bank_id=question_bank_id,
@@ -512,20 +614,12 @@ def submit_answer():
             }), 200
 
         # 7. Move to next topic.
-        supabase_client.update_question_status(
-            question_bank_id,
-            "done"
-        )
+        supabase_client.update_question_status(question_bank_id, "done")
 
-        next_q = supabase_client.get_next_pending_question(
-            session_id
-        )
+        next_q = supabase_client.get_next_pending_question(session_id)
 
         if next_q:
-            supabase_client.update_question_status(
-                next_q["id"],
-                "active"
-            )
+            supabase_client.update_question_status(next_q["id"], "active")
 
             return jsonify({
                 "question_text": next_q["seed_question"],
@@ -538,8 +632,8 @@ def submit_answer():
         }), 200
 
     except Exception as e:
-        print(f"Error in submit_answer: {e}")
-        return jsonify({"error": str(e)}), 500
+        return handle_route_exception(e, "submit_answer")
+
 
 
 @app.route("/api/interview/end", methods=["POST"])
@@ -557,10 +651,20 @@ def end_interview():
         }), 400
 
     try:
+        # Check if feedback report already exists for this session.
+        # This prevents duplicate Gemini calls on retries/refreshes.
+        existing_report = supabase_client.get_feedback_report(session_id)
+        if existing_report:
+            report_data = {
+                "overall_score": float(existing_report.get("overall_score", 0)),
+                "topic_scores": existing_report.get("topic_scores", []),
+                "summary_text": existing_report.get("summary_text", ""),
+                "report_id": existing_report.get("id")
+            }
+            return jsonify(report_data), 200
+
         # Mark session completed.
-        session_rec = supabase_client.get_interview_session(
-            session_id
-        )
+        session_rec = supabase_client.get_interview_session(session_id)
 
         supabase_client.update_interview_session(
             session_id=session_id,
@@ -608,9 +712,10 @@ def end_interview():
                 "error": "No answered questions found"
             }), 400
 
+        # Compact representation to save tokens
         transcript_json_str = json.dumps(
             transcript_data,
-            indent=2
+            ensure_ascii=False
         )
 
         report_data = gemini_client.generate_final_report(
@@ -638,8 +743,8 @@ def end_interview():
         return jsonify(report_data), 200
 
     except Exception as e:
-        print(f"Error in end_interview: {e}")
-        return jsonify({"error": str(e)}), 500
+        return handle_route_exception(e, "end_interview")
+
 
 
 @app.route("/api/interview/report/<session_id>", methods=["GET"])

@@ -5,6 +5,7 @@ import time
 from dotenv import load_dotenv
 from google import genai
 from google.genai import types
+from google.genai.errors import APIError, ClientError, ServerError
 
 
 load_dotenv()
@@ -31,22 +32,87 @@ else:
     )
 
 
+class GeminiQuotaExceededError(Exception):
+    """Raised when the Gemini API daily/free-tier quota is genuinely exhausted."""
+    pass
+
+
+class GeminiRateLimitedError(Exception):
+    """Raised when the Gemini API rate limit is exceeded and retries are exhausted."""
+    pass
+
+
 def is_configured() -> bool:
     return _client is not None
 
 
+def _is_quota_exhausted(error: Exception) -> bool:
+    """Determine if the error indicates a daily/free-tier quota exhaustion."""
+    message = str(error).lower()
+    # If it is a 429 and contains keywords related to daily limit or quota metric
+    if isinstance(error, ClientError) and error.code == 429:
+        return any(
+            marker in message
+            for marker in (
+                "daily",
+                "free tier",
+                "quota metric",
+                "limit exceeded per day",
+                "requests per day",
+                "free-tier",
+                "quota_exceeded",
+            )
+        )
+    return any(
+        marker in message
+        for marker in (
+            "free tier requests per day",
+            "daily quota",
+            "limit exceeded per day",
+        )
+    )
+
+
+def _get_retry_delay(error: Exception) -> float | None:
+    """Attempt to parse standard retryDelay from Google API error response."""
+    if hasattr(error, "response_json") and isinstance(error.response_json, dict):
+        try:
+            error_obj = error.response_json.get("error", {})
+            for detail in error_obj.get("details", []):
+                if "retryDelay" in detail:
+                    delay_str = detail["retryDelay"]
+                    if isinstance(delay_str, str) and delay_str.endswith("s"):
+                        return float(delay_str[:-1])
+                    return float(delay_str)
+        except Exception:
+            pass
+    return None
+
+
 def _is_retryable_error(error: Exception) -> bool:
+    """Determine if the error is temporary/retryable (e.g. rate limit, 5xx)."""
+    if isinstance(error, ServerError):
+        return True
+    if isinstance(error, ClientError):
+        return error.code == 429 or error.code == 408
+
     message = str(error).lower()
     return any(
         marker in message
         for marker in (
+            "500",
+            "502",
             "503",
+            "504",
             "unavailable",
             "service unavailable",
             "429",
             "resource exhausted",
             "rate limit",
             "temporarily",
+            "timeout",
+            "connecterror",
+            "connection error",
         )
     )
 
@@ -58,13 +124,11 @@ def _generate_json(
     thinking_level: str = "low",
     max_output_tokens: int = 1600,
     allow_fallback: bool = True,
+    operation: str = "unknown",
 ) -> dict:
-    """Generate strict JSON with low-latency Gemini settings."""
+    """Generate strict JSON with low-latency Gemini settings, retrying with backoff on errors."""
     if _client is None:
-        raise RuntimeError(
-            "Gemini is not initialized. Add a valid GEMINI_API_KEY "
-            "to .env and restart Flask."
-        )
+        raise RuntimeError("AI configuration is unavailable. Please check the server configuration.")
 
     models_to_try = [model]
 
@@ -76,14 +140,10 @@ def _generate_json(
     last_error = None
 
     for model_name in models_to_try:
-        # At most one short retry per model. This prevents the UI from
-        # hanging for a long time when Google's service is overloaded.
-        for attempt in range(2):
+        max_retries = 3
+        for attempt in range(max_retries + 1):  # 0 to 3: 0 is the initial attempt, 1, 2, 3 are retries
             try:
-                print(
-                    f"Gemini request: model={model_name}, "
-                    f"attempt={attempt + 1}/2"
-                )
+                print(f"[Gemini] Operation: {operation} | Model: {model_name} | Attempt: {attempt + 1}")
 
                 response = _client.models.generate_content(
                     model=model_name,
@@ -111,7 +171,9 @@ def _generate_json(
                     text = "\n".join(lines).strip()
 
                 try:
-                    return json.loads(text)
+                    result_json = json.loads(text)
+                    print(f"[Gemini] Operation: {operation} | Success")
+                    return result_json
                 except json.JSONDecodeError as e:
                     raise RuntimeError(
                         f"Gemini returned invalid JSON: {text[:500]}"
@@ -119,17 +181,39 @@ def _generate_json(
 
             except Exception as e:
                 last_error = e
-                print(f"Gemini error using {model_name}: {e}")
 
-                if not _is_retryable_error(e) or attempt == 1:
+                # Check for quota exhaustion (fails immediately)
+                if _is_quota_exhausted(e):
+                    print(f"[Gemini] Operation: {operation} | Quota Exhausted! No retry.")
+                    raise GeminiQuotaExceededError("AI_QUOTA_EXCEEDED") from e
+
+                # Check if retryable
+                if not _is_retryable_error(e) or attempt == max_retries:
+                    print(f"[Gemini] Operation: {operation} | Error is not retryable or retries exhausted: {e}")
                     break
 
-                # Short exponential backoff: 1 second only for local UX.
-                print("Temporary Gemini error. Retrying in 1s...")
-                time.sleep(1)
+                # Calculate backoff delay: Attempt 1 -> 2s, Attempt 2 -> 4s, Attempt 3 -> 8s
+                delay = _get_retry_delay(e)
+                if delay is None:
+                    delay = float((2 ** attempt) * 2)  # 2s, 4s, 8s
 
-        if model_name != models_to_try[-1]:
-            print(f"Trying Gemini fallback model after {model_name}...")
+                print(
+                    f"[Gemini] Operation: {operation} | Attempt: {attempt + 1} | "
+                    f"Rate limit/Temporary error received: {e} | Retrying in {delay:.1f}s"
+                )
+                time.sleep(delay)
+
+        # If it was a non-retryable error, do not try fallback models
+        if last_error and not _is_retryable_error(last_error):
+            break
+
+    # If all models/retries failed, raise the mapped exception
+    if last_error:
+        if _is_quota_exhausted(last_error):
+            raise GeminiQuotaExceededError("AI_QUOTA_EXCEEDED") from last_error
+        if _is_retryable_error(last_error):
+            raise GeminiRateLimitedError("AI_RATE_LIMITED") from last_error
+        raise last_error
 
     raise RuntimeError(f"Gemini request failed: {last_error}")
 
@@ -166,6 +250,8 @@ RESUME:
 
 Return exactly:
 {{
+  "name": "...",
+  "summary": "...",
   "skills": ["..."],
   "projects": [
     {{
@@ -186,7 +272,8 @@ Return exactly:
       "degree": "...",
       "institution": "..."
     }}
-  ]
+  ],
+  "certifications": ["..."]
 }}
 """
 
@@ -194,8 +281,9 @@ Return exactly:
         prompt,
         model=PARSER_MODEL,
         thinking_level="minimal",
-        max_output_tokens=1200,
+        max_output_tokens=1500,
         allow_fallback=True,
+        operation="resume_parse"
     )
 
 
@@ -249,6 +337,7 @@ Return JSON only:
         model=DEFAULT_MODEL,
         thinking_level="low",
         max_output_tokens=1800,
+        operation="question_generation"
     )
 
     questions = result.get("questions", [])
@@ -338,6 +427,7 @@ Return JSON only:
         model=DEFAULT_MODEL,
         thinking_level="low",
         max_output_tokens=600,
+        operation="decide_followup"
     )
 
     decision = result.get("decision", "NEXT_TOPIC")
@@ -400,6 +490,7 @@ Return JSON only:
         model=DEFAULT_MODEL,
         thinking_level="low",
         max_output_tokens=1800,
+        operation="final_report"
     )
 
     try:

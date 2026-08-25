@@ -19,6 +19,12 @@ let availableVoices = [];
 let selectedVoice = null;
 const VOICE_PREFERENCE = "female"; // Single fixed interviewer voice sent to backend
 
+// Request Guards & Retry Handlers
+let isProcessingSetup = false;
+let isProcessingAnswer = false;
+let isProcessingEnd = false;
+let pendingRetryAction = null;
+
 document.addEventListener("DOMContentLoaded", () => {
     initApp();
 });
@@ -29,7 +35,52 @@ function initApp() {
     setupVoiceConfiguration();
     setupSpeechRecognition();
     setupInterviewControls();
+    setupErrorHandlers();
 }
+
+function setupErrorHandlers() {
+    document.getElementById("error-retry-btn").addEventListener("click", () => {
+        document.getElementById("error-overlay").classList.add("hidden");
+        if (pendingRetryAction) {
+            const action = pendingRetryAction;
+            pendingRetryAction = null;
+            action();
+        }
+    });
+}
+
+function showErrorOverlay(title, message, retryCallback) {
+    document.getElementById("error-title").innerText = title;
+    document.getElementById("error-desc").innerText = message;
+    pendingRetryAction = retryCallback;
+    document.getElementById("error-overlay").classList.remove("hidden");
+}
+
+function handleApiError(error, retryCallback) {
+    let title = "AI Service Error";
+    let message = error.message || "An unexpected error occurred.";
+
+    if (message.includes("AI_RATE_LIMITED") || error.error === "AI_RATE_LIMITED") {
+        title = "AI is Temporarily Busy";
+        message = "AI is temporarily busy. Your progress is saved. Try again.";
+    } else if (message.includes("AI_QUOTA_EXCEEDED") || error.error === "AI_QUOTA_EXCEEDED") {
+        title = "AI Limit Reached";
+        message = "Intervia AI is temporarily unavailable because the AI request limit has been reached. Your interview progress has been saved. Please try again shortly.";
+    } else if (message.includes("AI_CONFIG_ERROR") || error.error === "AI_CONFIG_ERROR") {
+        title = "AI Configuration Error";
+        message = "AI configuration is unavailable. Please check the server configuration.";
+    } else if (message.includes("NETWORK_ERROR") || error.error === "NETWORK_ERROR" || message.toLowerCase().includes("fetch") || message.toLowerCase().includes("network") || message.toLowerCase().includes("failed to fetch")) {
+        title = "Connection Lost";
+        message = "Unable to reach the AI service. Check your connection and try again.";
+    } else if (message.includes("SERVER_ERROR") || error.error === "SERVER_ERROR") {
+        title = "AI Service Unavailable";
+        message = "The AI service is temporarily unavailable. Please try again.";
+    }
+
+    showErrorOverlay(title, message, retryCallback);
+}
+
+
 
 // ==========================================
 // SCREEN TRANSITIONS
@@ -434,70 +485,109 @@ function setupInterviewControls() {
     });
 }
 
-// Chain setup pipeline calls
-async function runInterviewSetupPipeline() {
+// Chain setup pipeline call// Step 1: Upload Resume
+async function step1UploadResume() {
+    if (isProcessingSetup) return;
+    isProcessingSetup = true;
+
     const overlay = document.getElementById("setup-loading-overlay");
     const loaderTitle = document.getElementById("loader-title");
     const loaderDesc = document.getElementById("loader-desc");
-    
     const stepUpload = document.getElementById("step-upload");
     const stepParse = document.getElementById("step-parse");
     const stepBank = document.getElementById("step-bank");
-    
-    // Reset steps UI
+
     overlay.classList.remove("hidden");
     [stepUpload, stepParse, stepBank].forEach(el => el.className = "step-item");
-    
+    stepUpload.className = "step-item active";
+
+    loaderTitle.innerText = "Uploading Resume...";
+    loaderDesc.innerText = "Storing your PDF resume securely in Supabase Storage.";
+
     try {
-        // Step 1: Upload
-        stepUpload.classList.add("active");
-        loaderTitle.innerText = "Uploading Resume...";
-        loaderDesc.innerText = "Storing your PDF resume securely in Supabase Storage.";
-        
         const uploadData = new FormData();
         uploadData.append("file", resumeFile);
-        
+
         const uploadRes = await fetch("/api/upload-resume", {
             method: "POST",
             body: uploadData
         });
-        
+
         if (!uploadRes.ok) {
-            const err = await uploadRes.json();
-            throw new Error(err.error || "Upload failed");
+            const err = await uploadRes.json().catch(() => ({}));
+            throw new Error(err.message || err.error || "Upload failed");
         }
-        
+
         const uploadResult = await uploadRes.json();
         resumeId = uploadResult.resume_id;
-        const localSessionId = uploadResult.session_id; // Browser UUID if database requires it
-        
+
         stepUpload.className = "step-item complete";
         stepUpload.querySelector("i").className = "fa-solid fa-circle-check";
-        
-        // Step 2: Parse
-        stepParse.classList.add("active");
-        loaderTitle.innerText = "Analyzing Experience...";
-        loaderDesc.innerText = "Gemini is extracting structures, projects, and skills from your resume.";
-        
+
+        isProcessingSetup = false;
+        await step2ParseResume();
+    } catch (e) {
+        isProcessingSetup = false;
+        overlay.classList.add("hidden");
+        handleApiError(e, step1UploadResume);
+    }
+}
+
+// Step 2: Parse Resume
+async function step2ParseResume() {
+    if (isProcessingSetup) return;
+    isProcessingSetup = true;
+
+    const overlay = document.getElementById("setup-loading-overlay");
+    const loaderTitle = document.getElementById("loader-title");
+    const loaderDesc = document.getElementById("loader-desc");
+    const stepParse = document.getElementById("step-parse");
+
+    overlay.classList.remove("hidden");
+    stepParse.className = "step-item active";
+    loaderTitle.innerText = "Analyzing Experience...";
+    loaderDesc.innerText = "Gemini is extracting structures, projects, and skills from your resume.";
+
+    try {
         const parseRes = await fetch("/api/parse-resume", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ resume_id: resumeId })
         });
-        
+
         if (!parseRes.ok) {
-            const err = await parseRes.json();
-            throw new Error(err.error || "Parsing failed");
+            const err = await parseRes.json().catch(() => ({}));
+            throw new Error(err.message || err.error || "Parsing failed");
         }
-        
+
         stepParse.className = "step-item complete";
         stepParse.querySelector("i").className = "fa-solid fa-circle-check";
-        
-        // Step 3: Question Bank Generation
-        stepBank.classList.add("active");
-        loaderTitle.innerText = "Curating Interview Questions...";
-        loaderDesc.innerText = "Designing customized technical and behavioral questions from your background.";
-        
+
+        isProcessingSetup = false;
+        await step3GenerateQuestionBank();
+    } catch (e) {
+        isProcessingSetup = false;
+        overlay.classList.add("hidden");
+        handleApiError(e, step2ParseResume);
+    }
+}
+
+// Step 3: Question Bank Generation
+async function step3GenerateQuestionBank() {
+    if (isProcessingSetup) return;
+    isProcessingSetup = true;
+
+    const overlay = document.getElementById("setup-loading-overlay");
+    const loaderTitle = document.getElementById("loader-title");
+    const loaderDesc = document.getElementById("loader-desc");
+    const stepBank = document.getElementById("step-bank");
+
+    overlay.classList.remove("hidden");
+    stepBank.className = "step-item active";
+    loaderTitle.innerText = "Curating Interview Questions...";
+    loaderDesc.innerText = "Designing customized technical and behavioral questions from your background.";
+
+    try {
         const targetRole = document.getElementById("target-role").value.trim();
         const bankRes = await fetch("/api/generate-question-bank", {
             method: "POST",
@@ -507,22 +597,42 @@ async function runInterviewSetupPipeline() {
                 target_role: targetRole || null
             })
         });
-        
+
         if (!bankRes.ok) {
-            const err = await bankRes.json();
-            throw new Error(err.error || "Question bank generation failed");
+            const err = await bankRes.json().catch(() => ({}));
+            throw new Error(err.message || err.error || "Question bank generation failed");
         }
-        
+
         const bankResult = await bankRes.json();
         sessionId = bankResult.session_id;
-        
+
         stepBank.className = "step-item complete";
         stepBank.querySelector("i").className = "fa-solid fa-circle-check";
-        
-        // Step 4: Start Interview
-        loaderTitle.innerText = "Starting Interview...";
-        loaderDesc.innerText = "Initializing connection with your interviewer voice.";
-        
+
+        isProcessingSetup = false;
+        await step4StartInterview();
+    } catch (e) {
+        isProcessingSetup = false;
+        overlay.classList.add("hidden");
+        handleApiError(e, step3GenerateQuestionBank);
+    }
+}
+
+// Step 4: Start Interview
+async function step4StartInterview() {
+    if (isProcessingSetup) return;
+    isProcessingSetup = true;
+
+    const overlay = document.getElementById("setup-loading-overlay");
+    const loaderTitle = document.getElementById("loader-title");
+    const loaderDesc = document.getElementById("loader-desc");
+
+    overlay.classList.remove("hidden");
+    loaderTitle.innerText = "Starting Interview...";
+    loaderDesc.innerText = "Initializing connection with your interviewer voice.";
+
+    try {
+        const targetRole = document.getElementById("target-role").value.trim();
         const startRes = await fetch("/api/interview/start", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
@@ -533,37 +643,43 @@ async function runInterviewSetupPipeline() {
                 target_role: targetRole || null
             })
         });
-        
+
         if (!startRes.ok) {
-            const err = await startRes.json();
-            throw new Error(err.error || "Start failed");
+            const err = await startRes.json().catch(() => ({}));
+            throw new Error(err.message || err.error || "Start failed");
         }
-        
+
         const startResult = await startRes.json();
         currentQuestionId = startResult.question_id;
         currentQuestionText = startResult.question_text;
         questionCount = 1;
-        
+
         // Setup Interview UI details
         document.getElementById("question-text").innerText = currentQuestionText;
         document.getElementById("question-source-badge").innerText = "Topic 1 (Seed)";
         updateProgressBar(1);
-        
+
         // Hide loader overlay and switch screens
         overlay.classList.add("hidden");
         showScreen("interview-screen");
-        
+
         // Speak initial question, then auto-trigger mic capture on completion
         speakTTS(currentQuestionText, () => {
             if (recognition) {
                 recognition.start();
             }
         });
-        
+        isProcessingSetup = false;
     } catch (e) {
+        isProcessingSetup = false;
         overlay.classList.add("hidden");
-        alert("Setup failed: " + e.message);
+        handleApiError(e, step4StartInterview);
     }
+}
+
+// Chain setup pipeline calls
+async function runInterviewSetupPipeline() {
+    await step1UploadResume();
 }
 
 function updateProgressBar(count) {
@@ -574,8 +690,17 @@ function updateProgressBar(count) {
 }
 
 async function submitAnswer(answerText) {
+    if (isProcessingAnswer) return;
+    isProcessingAnswer = true;
+
     const thinkingOverlay = document.getElementById("thinking-overlay");
     thinkingOverlay.classList.remove("hidden");
+    
+    // Disable submit button and set spinner text
+    const submitBtn = document.getElementById("submit-answer-btn");
+    const originalHTML = submitBtn.innerHTML;
+    submitBtn.disabled = true;
+    submitBtn.innerHTML = `<i class="fa-solid fa-spinner fa-spin"></i> Submitting...`;
     
     try {
         const res = await fetch("/api/interview/answer", {
@@ -589,8 +714,8 @@ async function submitAnswer(answerText) {
         });
         
         if (!res.ok) {
-            const err = await res.json();
-            throw new Error(err.error || "Submit failed");
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.message || err.error || "Submit failed");
         }
         
         const result = await res.json();
@@ -599,10 +724,11 @@ async function submitAnswer(answerText) {
         // Clear old transcript text area
         document.getElementById("transcript-text").innerText = "";
         document.getElementById("transcript-placeholder").classList.remove("hidden");
-        document.getElementById("submit-answer-btn").disabled = true;
+        submitBtn.disabled = true;
         
         if (result.session_complete) {
-            // End of interview bank
+            isProcessingAnswer = false;
+            submitBtn.innerHTML = originalHTML;
             endInterview();
             return;
         }
@@ -623,13 +749,22 @@ async function submitAnswer(answerText) {
             }
         });
         
+        isProcessingAnswer = false;
+        submitBtn.innerHTML = originalHTML;
+        
     } catch (e) {
         thinkingOverlay.classList.add("hidden");
-        alert("Answer submission failed: " + e.message);
+        submitBtn.disabled = false;
+        submitBtn.innerHTML = originalHTML;
+        isProcessingAnswer = false;
+        handleApiError(e, () => submitAnswer(answerText));
     }
 }
 
 async function endInterview() {
+    if (isProcessingEnd) return;
+    isProcessingEnd = true;
+
     const thinkingOverlay = document.getElementById("thinking-overlay");
     thinkingOverlay.querySelector("h3").innerText = "Compiling Evaluation Report...";
     thinkingOverlay.querySelector("p").innerText = "Gemini is grading transcript exchanges, extracting quotes, and composing feedback.";
@@ -643,8 +778,8 @@ async function endInterview() {
         });
         
         if (!res.ok) {
-            const err = await res.json();
-            throw new Error(err.error || "Failed to generate report");
+            const err = await res.json().catch(() => ({}));
+            throw new Error(err.message || err.error || "Failed to generate report");
         }
         
         const report = await res.json();
@@ -652,10 +787,12 @@ async function endInterview() {
         
         thinkingOverlay.classList.add("hidden");
         showScreen("report-screen");
+        isProcessingEnd = false;
         
     } catch (e) {
         thinkingOverlay.classList.add("hidden");
-        alert("Ending interview failed: " + e.message);
+        isProcessingEnd = false;
+        handleApiError(e, endInterview);
     }
 }
 

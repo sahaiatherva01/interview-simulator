@@ -238,7 +238,24 @@
         <p>&copy; 2026 IntervAI. Native Speech API + Gemini AI Powered Mock Module. All rights reserved.</p>
     </footer>
 
+    <!-- Error overlay/modal -->
+    <div id="error-overlay" class="loading-overlay hidden">
+        <div class="loader-content error-content" style="border-color: var(--danger);">
+            <div class="error-icon-wrapper" style="margin-bottom: 20px; font-size: 48px; color: var(--danger);">
+                <i class="fa-solid fa-circle-exclamation"></i>
+            </div>
+            <h3 id="error-title">AI Temporarily Unavailable</h3>
+            <p id="error-desc" style="margin-bottom: 24px; color: var(--text-dim);">
+                Your progress is safe. You can retry the request without restarting.
+            </p>
+            <button type="button" id="error-retry-btn" class="btn btn-primary btn-large btn-glow">
+                <i class="fa-solid fa-arrows-rotate"></i> Try Again
+            </button>
+        </div>
+    </div>
+
     <!-- Custom Script File -->
     <script src="/static/app.js"></script>
+
 </body>
 </html>
