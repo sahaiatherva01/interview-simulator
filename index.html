@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>IntervAI - AI Resume-Based Interview Simulator</title>
+    <!-- Google Fonts for premium typography -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=Outfit:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <!-- FontAwesome for high-quality SVG icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- Custom Style Sheet -->
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+    <div class="glass-bg"></div>
+    <div class="noise-overlay"></div>
+
+    <header class="app-header">
+        <div class="logo">
+            <span class="logo-icon"><i class="fa-solid fa-microphone-lines"></i></span>
+            <span class="logo-text">Interv<span>AI</span></span>
+        </div>
+        <div class="header-tag">Resume-Driven Mock Simulator</div>
+    </header>
+
+    <main class="main-container">
+        <!-- SCREEN 1: UPLOAD & SETUP -->
+        <section id="setup-screen" class="screen active">
+            <div class="screen-header">
+                <h1>Prepare Your Interview</h1>
+                <p>Upload your resume, specify a target role, and choose your interviewer's voice to generate a custom interview loop.</p>
+            </div>
+
+            <div class="setup-grid">
+                <div class="card setup-card upload-section">
+                    <h2>1. Upload Resume (PDF)</h2>
+                    <div id="drop-zone" class="drop-zone">
+                        <input type="file" id="file-input" accept=".pdf" hidden>
+                        <div class="drop-zone-content">
+                            <i class="fa-regular fa-file-pdf drop-icon"></i>
+                            <p class="drop-text">Drag & drop your resume PDF here</p>
+                            <span class="drop-subtext">or click to browse files</span>
+                        </div>
+                        <div id="file-details" class="file-details hidden">
+                            <i class="fa-solid fa-file-circle-check success-icon"></i>
+                            <div class="file-info">
+                                <span id="file-name" class="file-name">resume.pdf</span>
+                                <span id="file-size" class="file-size">1.2 MB</span>
+                            </div>
+                            <button type="button" id="remove-file-btn" class="icon-btn" title="Remove File">
+                                <i class="fa-solid fa-trash-can"></i>
+                            </button>
+                        </div>
+                    </div>
+                    <div id="upload-status" class="status-msg hidden"></div>
+                </div>
+
+                <div class="card setup-card config-section">
+                    <h2>2. Interview Parameters</h2>
+                    
+                    <div class="form-group">
+                        <label for="target-role"><i class="fa-solid fa-briefcase"></i> Target Role / Job Description <span class="label-opt">(optional)</span></label>
+                        <textarea id="target-role" placeholder="e.g. Senior Frontend Engineer. Paste a job description or role name here to align the questions..."></textarea>
+                    </div>
+
+                    <div class="form-group">
+                        <label><i class="fa-solid fa-user-gear"></i> Interviewer</label>
+                        <div class="interviewer-ready-card">
+                            <span class="ready-dot"></span>
+                            <div class="interviewer-ready-text">
+                                <span class="interviewer-ready-title">Intervia AI</span>
+                                <span class="interviewer-ready-sub">Your AI interviewer is ready.</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="test-voice-wrapper">
+                        <button type="button" id="test-voice-btn" class="btn btn-secondary">
+                            <i class="fa-solid fa-volume-high"></i> Test Interviewer Voice
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="action-footer">
+                <button type="button" id="start-btn" class="btn btn-primary btn-large btn-glow" disabled>
+                    <i class="fa-solid fa-play"></i> Start Interview
+                </button>
+            </div>
+
+            <!-- Loading overlay for setup processing -->
+            <div id="setup-loading-overlay" class="loading-overlay hidden">
+                <div class="loader-content">
+                    <div class="pulse-loader"></div>
+                    <h3 id="loader-title">Uploading Resume...</h3>
+                    <p id="loader-desc">Storing file securely and initiating Gemini extraction.</p>
+                    <div class="loader-steps">
+                        <div class="step-item" id="step-upload"><i class="fa-solid fa-circle-dot"></i> Storing document</div>
+                        <div class="step-item" id="step-parse"><i class="fa-solid fa-circle-dot"></i> Parsing experience & skills</div>
+                        <div class="step-item" id="step-bank"><i class="fa-solid fa-circle-dot"></i> Curating 8-10 customized questions</div>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- SCREEN 2: LIVE INTERVIEW -->
+        <section id="interview-screen" class="screen">
+            <div class="interview-layout">
+                <!-- Left panel: Interviewer Status & Avatar -->
+                <div class="interviewer-panel">
+                    <div class="status-badge" id="interview-status-badge">
+                        <span class="pulse-dot"></span>
+                        <span id="status-badge-text">Interviewer Active</span>
+                    </div>
+
+                    <div class="interviewer-avatar-container">
+                        <div class="avatar-ring ring-1"></div>
+                        <div class="avatar-ring ring-2"></div>
+                        <div class="avatar-ring ring-3"></div>
+                        <div class="interviewer-avatar" id="interviewer-avatar-icon">
+                            <i class="fa-solid fa-user-tie"></i>
+                        </div>
+                    </div>
+
+                    <div class="sound-wave hidden" id="tts-sound-wave">
+                        <span></span><span></span><span></span><span></span><span></span>
+                    </div>
+
+                    <div class="topic-indicator">
+                        <span class="topic-label">Question Progress</span>
+                        <div class="progress-bar-container">
+                            <div class="progress-bar-fill" id="interview-progress-bar" style="width: 10%;"></div>
+                        </div>
+                        <span class="progress-fraction" id="progress-fraction-text">Question 1</span>
+                    </div>
+                </div>
+
+                <!-- Right panel: Question Text & Response Area -->
+                <div class="response-panel">
+                    <div class="card question-card">
+                        <div class="card-tag" id="question-source-badge">Source: Resume</div>
+                        <p id="question-text">Loading the first question...</p>
+                    </div>
+
+                    <div class="card response-card">
+                        <div class="recording-indicator hidden" id="rec-indicator">
+                            <span class="rec-red-dot"></span> RECORDING ACTIVE
+                        </div>
+                        
+                        <div class="transcript-display-area" id="transcript-container">
+                            <p class="transcript-placeholder" id="transcript-placeholder">Your spoken answer will appear here in real-time...</p>
+                            <p id="transcript-text" class="transcript-text"></p>
+                        </div>
+
+                        <div class="response-controls">
+                            <div class="audio-input-status" id="audio-input-status-text">Click the microphone to start answering</div>
+                            
+                            <div class="control-buttons-row">
+                                <button type="button" id="record-btn" class="mic-btn" title="Start Recording">
+                                    <i class="fa-solid fa-microphone"></i>
+                                </button>
+                                
+                                <button type="button" id="submit-answer-btn" class="btn btn-primary" disabled>
+                                    <i class="fa-solid fa-paper-plane"></i> Submit Answer
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    
+                    <div class="interview-footer">
+                        <button type="button" id="end-interview-early-btn" class="btn btn-danger">
+                            <i class="fa-solid fa-door-open"></i> End Interview Early
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Loading overlay for AI Thinking response -->
+            <div id="thinking-overlay" class="loading-overlay transparent hidden">
+                <div class="loader-content">
+                    <div class="thinking-spinner">
+                        <span></span><span></span><span></span>
+                    </div>
+                    <h3>Interviewer is thinking...</h3>
+                    <p>Evaluating answer and checking details on your resume.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- SCREEN 3: FEEDBACK REPORT -->
+        <section id="report-screen" class="screen">
+            <div class="screen-header">
+                <h1>Interview Performance Report</h1>
+                <p>Detailed performance analytics and evidence-backed evaluation compiled by Gemini AI.</p>
+            </div>
+
+            <div class="report-grid">
+                <!-- Left column: Summary and Overall score -->
+                <div class="report-summary-panel">
+                    <div class="card score-card">
+                        <h2>Overall Score</h2>
+                        <div class="radial-progress-wrapper">
+                            <svg viewBox="0 0 100 100" class="radial-svg">
+                                <circle cx="50" cy="50" r="40" class="radial-bg-circle"></circle>
+                                <circle cx="50" cy="50" r="40" class="radial-fill-circle" id="report-radial-fill" style="stroke-dashoffset: 251.2;"></circle>
+                            </svg>
+                            <div class="radial-value" id="report-score-value">0.0</div>
+                        </div>
+                        <div class="score-subtext">Scale 1 - 10</div>
+                    </div>
+
+                    <div class="card summary-card">
+                        <h2>Constructive Evaluation</h2>
+                        <p id="report-summary-text">Generating evaluation summary...</p>
+                    </div>
+                    
+                    <button type="button" id="restart-btn" class="btn btn-primary btn-large btn-glow">
+                        <i class="fa-solid fa-rotate-left"></i> Start New Interview
+                    </button>
+                </div>
+
+                <!-- Right column: Detailed Topic Scores -->
+                <div class="report-details-panel">
+                    <div class="card details-card">
+                        <h2>Evaluation by Topic</h2>
+                        <div class="topic-scores-list" id="report-topics-container">
+                            <!-- Populated dynamically via JS -->
+                        </div>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </main>
+
+    <footer class="app-footer">
+        <p>&copy; 2026 IntervAI. Native Speech API + Gemini AI Powered Mock Module. All rights reserved.</p>
+    </footer>
+
+    <!-- Custom Script File -->
+    <script src="/static/app.js"></script>
+</body>
+</html>

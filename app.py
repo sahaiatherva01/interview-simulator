@@ -1,0 +1,675 @@
+import io
+import json
+import uuid
+
+from flask import Flask, request, jsonify, send_from_directory
+from flask_cors import CORS
+from pypdf import PdfReader
+
+import supabase_client
+import gemini_client
+
+
+app = Flask(__name__, static_folder="static")
+CORS(app)
+
+
+# ==========================================
+# PDF HELPERS
+# ==========================================
+
+def extract_text_from_pdf(pdf_bytes: bytes) -> str:
+    """Extract readable text from a PDF and normalize it for fast AI parsing."""
+    reader = PdfReader(io.BytesIO(pdf_bytes))
+    pages = []
+
+    for page in reader.pages:
+        extracted = page.extract_text()
+        if extracted:
+            pages.append(extracted)
+
+    text = "\n".join(pages).strip()
+
+    # Normalize excessive whitespace produced by PDF extraction.
+    lines = []
+    previous_blank = False
+
+    for raw_line in text.splitlines():
+        line = " ".join(raw_line.split())
+
+        if not line:
+            if not previous_blank:
+                lines.append("")
+            previous_blank = True
+            continue
+
+        lines.append(line)
+        previous_blank = False
+
+    text = "\n".join(lines).strip()
+
+    # Normal resumes are far below this size. This prevents accidental
+    # giant PDFs from creating slow/expensive Gemini prompts.
+    return text[:24000]
+
+
+# ==========================================
+# HEALTH / STATIC ROUTES
+# ==========================================
+
+@app.route("/")
+def index():
+    return send_from_directory(".", "index.html")
+
+
+@app.route("/api/health", methods=["GET"])
+def health():
+    """Simple backend health check."""
+    return jsonify({
+        "status": "ok",
+        "supabase_configured": supabase_client.is_configured(),
+        "gemini_configured": gemini_client.is_configured(),
+    }), 200
+
+
+# ==========================================
+# RESUME ROUTES
+# ==========================================
+
+@app.route("/api/upload-resume", methods=["POST"])
+def upload_resume():
+    """
+    POST /api/upload-resume
+    Multipart field: file
+    Optional form field: session_id
+    """
+    if "file" not in request.files:
+        return jsonify({"error": "No file part in the request"}), 400
+
+    file = request.files["file"]
+
+    if not file.filename:
+        return jsonify({"error": "No selected file"}), 400
+
+    if not file.filename.lower().endswith(".pdf"):
+        return jsonify({"error": "Only PDF files are supported"}), 400
+
+    session_id = request.form.get("session_id") or str(uuid.uuid4())
+
+    try:
+        file_bytes = file.read()
+
+        if not file_bytes:
+            return jsonify({"error": "Uploaded PDF is empty"}), 400
+
+        file_path = supabase_client.upload_resume(
+            file_bytes,
+            file.filename
+        )
+
+        resume_id = supabase_client.insert_resume(
+            session_id,
+            file_path
+        )
+
+        return jsonify({
+            "resume_id": resume_id,
+            "session_id": session_id,
+            "message": "Resume uploaded successfully"
+        }), 201
+
+    except Exception as e:
+        print(f"Error in upload_resume: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/parse-resume", methods=["POST"])
+def parse_resume():
+    """
+    POST /api/parse-resume
+    JSON: {"resume_id": "..."}
+    """
+    data = request.get_json(silent=True) or {}
+    resume_id = data.get("resume_id")
+
+    if not resume_id:
+        return jsonify({"error": "resume_id is required"}), 400
+
+    try:
+        resume_rec = supabase_client.get_resume(resume_id)
+        file_bytes = supabase_client.download_resume(resume_rec["file_path"])
+
+        parse_started = __import__("time").perf_counter()
+
+        raw_text = extract_text_from_pdf(file_bytes)
+
+        if not raw_text:
+            return jsonify({
+                "error": "No readable text found in PDF"
+            }), 400
+
+        print(
+            f"Resume text extracted: {len(raw_text)} characters"
+        )
+
+        parsed_json = gemini_client.parse_resume(raw_text)
+
+        print(
+            "Resume parsing completed in "
+            f"{__import__('time').perf_counter() - parse_started:.2f}s"
+        )
+
+        supabase_client.update_parsed_resume(
+            resume_id,
+            parsed_json
+        )
+
+        return jsonify(parsed_json), 200
+
+    except Exception as e:
+        print(f"Error in parse_resume: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/generate-question-bank", methods=["POST"])
+def generate_question_bank():
+    """
+    POST /api/generate-question-bank
+    JSON: {"resume_id": "...", "target_role": "..."}
+    """
+    data = request.get_json(silent=True) or {}
+
+    resume_id = data.get("resume_id")
+    target_role = (data.get("target_role") or "").strip() or None
+
+    if not resume_id:
+        return jsonify({"error": "resume_id is required"}), 400
+
+    try:
+        resume_rec = supabase_client.get_resume(resume_id)
+        parsed_json = resume_rec.get("parsed_json")
+
+        if not parsed_json:
+            return jsonify({
+                "error": "Resume has not been parsed yet"
+            }), 400
+
+        session_id = supabase_client.create_interview_session(
+            resume_id=resume_id,
+            target_role=target_role
+        )
+
+        q_bank = gemini_client.generate_question_bank(
+            parsed_json,
+            target_role
+        )
+
+        questions = q_bank.get("questions", [])
+
+        if not questions:
+            return jsonify({
+                "error": "Gemini generated an empty question bank"
+            }), 500
+
+        supabase_client.insert_questions(
+            session_id,
+            questions
+        )
+
+        return jsonify({
+            "session_id": session_id,
+            "status": "ready",
+            "message": (
+                f"Question bank generated with "
+                f"{len(questions)} questions"
+            )
+        }), 201
+
+    except Exception as e:
+        print(f"Error in generate_question_bank: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+# ==========================================
+# INTERVIEW ROUTES
+# ==========================================
+
+@app.route("/api/interview/start", methods=["POST"])
+def start_interview():
+    """
+    POST /api/interview/start
+
+    JSON:
+    {
+        "resume_id": "...",
+        "session_id": "...",       # optional
+        "voice_preference": "male|female",
+        "target_role": "..."
+    }
+    """
+    data = request.get_json(silent=True) or {}
+
+    resume_id = data.get("resume_id")
+    session_id = data.get("session_id")
+    voice_pref = data.get("voice_preference")
+    target_role = (data.get("target_role") or "").strip() or None
+
+    if not resume_id and not session_id:
+        return jsonify({
+            "error": "resume_id or session_id is required"
+        }), 400
+
+    if voice_pref not in ("male", "female"):
+        return jsonify({
+            "error": "voice_preference must be 'male' or 'female'"
+        }), 400
+
+    try:
+        if not session_id:
+            response = (
+                supabase_client.supabase
+                .table("interview_sessions")
+                .select("*")
+                .eq("resume_id", resume_id)
+                .eq("status", "in_progress")
+                .order("created_at", desc=True)
+                .limit(1)
+                .execute()
+            )
+
+            if response.data:
+                session_id = response.data[0]["id"]
+            else:
+                session_id = (
+                    supabase_client.create_interview_session(
+                        resume_id,
+                        voice_pref,
+                        target_role
+                    )
+                )
+
+        supabase_client.update_interview_session(
+            session_id,
+            voice_pref,
+            target_role,
+            "in_progress"
+        )
+
+        active_q = supabase_client.get_active_question(
+            session_id
+        )
+
+        if not active_q:
+            first_q = supabase_client.get_next_pending_question(
+                session_id
+            )
+
+            if not first_q:
+                return jsonify({
+                    "error": (
+                        "No questions found in question bank "
+                        "for this session"
+                    )
+                }), 404
+
+            supabase_client.update_question_status(
+                first_q["id"],
+                "active"
+            )
+
+            active_q = first_q
+
+        return jsonify({
+            "session_id": session_id,
+            "question_text": active_q["seed_question"],
+            "question_id": active_q["id"],
+            "is_followup": False
+        }), 200
+
+    except Exception as e:
+        print(f"Error in start_interview: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/interview/answer", methods=["POST"])
+def submit_answer():
+    """
+    POST /api/interview/answer
+
+    JSON:
+    {
+        "session_id": "...",
+        "question_bank_id": "...",
+        "answer_text": "..."
+    }
+
+    Important:
+    Follow-up questions are pre-created in transcript with
+    answer_text = NULL. The database schema therefore allows
+    answer_text to be nullable.
+    """
+    data = request.get_json(silent=True) or {}
+
+    session_id = data.get("session_id")
+    question_bank_id = data.get("question_bank_id")
+    answer_text = (data.get("answer_text") or "").strip()
+
+    if not session_id:
+        return jsonify({
+            "error": "session_id is required"
+        }), 400
+
+    if not question_bank_id:
+        return jsonify({
+            "error": "question_bank_id is required"
+        }), 400
+
+    if not answer_text:
+        return jsonify({
+            "error": "answer_text cannot be empty"
+        }), 400
+
+    try:
+        # 1. Fetch current question.
+        response = (
+            supabase_client.supabase
+            .table("question_bank")
+            .select("*")
+            .eq("id", question_bank_id)
+            .eq("session_id", session_id)
+            .execute()
+        )
+
+        if not response.data:
+            return jsonify({
+                "error": f"Question {question_bank_id} not found"
+            }), 404
+
+        active_q = response.data[0]
+
+        # 2. Resume context.
+        session_rec = supabase_client.get_interview_session(
+            session_id
+        )
+        resume_rec = supabase_client.get_resume(
+            session_rec["resume_id"]
+        )
+
+        resume_context = json.dumps(
+            resume_rec.get("parsed_json") or {},
+            indent=2
+        )
+
+        # 3. Determine whether this is answering a pre-created
+        # follow-up row.
+        pending_response = (
+            supabase_client.supabase
+            .table("transcript")
+            .select("*")
+            .eq("session_id", session_id)
+            .eq("question_bank_id", question_bank_id)
+            .is_("answer_text", "null")
+            .order("created_at", desc=True)
+            .limit(1)
+            .execute()
+        )
+
+        is_followup = False
+        q_text = active_q["seed_question"]
+        transcript_row_id = None
+
+        if pending_response.data:
+            is_followup = True
+            pending_row = pending_response.data[0]
+
+            q_text = pending_row["question_text"]
+            transcript_row_id = pending_row["id"]
+
+            # Fill the pending follow-up row.
+            (
+                supabase_client.supabase
+                .table("transcript")
+                .update({"answer_text": answer_text})
+                .eq("id", transcript_row_id)
+                .execute()
+            )
+
+        else:
+            # Initial seed question.
+            new_row = supabase_client.insert_transcript_turn(
+                session_id=session_id,
+                question_bank_id=question_bank_id,
+                question_text=q_text,
+                answer_text=answer_text,
+                is_followup=False
+            )
+
+            if new_row:
+                transcript_row_id = new_row["id"]
+
+        # 4. Gemini evaluates answer.
+        decision_result = gemini_client.decide_followup(
+            relevant_resume_snippet=resume_context,
+            current_question=q_text,
+            answer_text=answer_text,
+            topic_question_count=(
+                active_q.get("topic_question_count") or 0
+            )
+        )
+
+        evaluation = decision_result.get("evaluation", "")
+        decision = decision_result.get(
+            "decision",
+            "NEXT_TOPIC"
+        )
+        next_question = (
+            decision_result.get("next_question") or ""
+        ).strip()
+        reasoning_tag = decision_result.get(
+            "reasoning_tag",
+            ""
+        )
+
+        # 5. Save Gemini evaluation.
+        if transcript_row_id:
+            (
+                supabase_client.supabase
+                .table("transcript")
+                .update({
+                    "gemini_evaluation": evaluation,
+                    "reasoning_tag": reasoning_tag
+                })
+                .eq("id", transcript_row_id)
+                .execute()
+            )
+
+        # 6. Follow-up branch.
+        if (
+            decision == "CROSS_QUESTION"
+            and (
+                active_q.get("topic_question_count") or 0
+            ) < 2
+            and next_question
+        ):
+            supabase_client.increment_topic_question_count(
+                question_bank_id
+            )
+
+            # Create the follow-up question first.
+            # answer_text MUST remain NULL until candidate answers it.
+            supabase_client.insert_transcript_turn(
+                session_id=session_id,
+                question_bank_id=question_bank_id,
+                question_text=next_question,
+                answer_text=None,
+                is_followup=True
+            )
+
+            return jsonify({
+                "question_text": next_question,
+                "question_id": question_bank_id,
+                "is_followup": True
+            }), 200
+
+        # 7. Move to next topic.
+        supabase_client.update_question_status(
+            question_bank_id,
+            "done"
+        )
+
+        next_q = supabase_client.get_next_pending_question(
+            session_id
+        )
+
+        if next_q:
+            supabase_client.update_question_status(
+                next_q["id"],
+                "active"
+            )
+
+            return jsonify({
+                "question_text": next_q["seed_question"],
+                "question_id": next_q["id"],
+                "is_followup": False
+            }), 200
+
+        return jsonify({
+            "session_complete": True
+        }), 200
+
+    except Exception as e:
+        print(f"Error in submit_answer: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/interview/end", methods=["POST"])
+def end_interview():
+    """
+    POST /api/interview/end
+    JSON: {"session_id": "..."}
+    """
+    data = request.get_json(silent=True) or {}
+    session_id = data.get("session_id")
+
+    if not session_id:
+        return jsonify({
+            "error": "session_id is required"
+        }), 400
+
+    try:
+        # Mark session completed.
+        session_rec = supabase_client.get_interview_session(
+            session_id
+        )
+
+        supabase_client.update_interview_session(
+            session_id=session_id,
+            voice_preference=(
+                session_rec.get("voice_preference") or ""
+            ),
+            target_role=(
+                session_rec.get("target_role") or ""
+            ),
+            status="completed"
+        )
+
+        transcript_rows = (
+            supabase_client.get_session_transcript(
+                session_id
+            )
+        )
+
+        if not transcript_rows:
+            return jsonify({
+                "error": (
+                    "No transcript turns found for this session"
+                )
+            }), 400
+
+        transcript_data = []
+
+        for row in transcript_rows:
+            answer = (row.get("answer_text") or "").strip()
+
+            # Ignore unanswered pre-created follow-ups.
+            if not answer:
+                continue
+
+            transcript_data.append({
+                "question": row["question_text"],
+                "answer": answer,
+                "is_followup": bool(row["is_followup"]),
+                "eval": row.get("gemini_evaluation") or "",
+                "reasoning_tag": row.get("reasoning_tag") or ""
+            })
+
+        if not transcript_data:
+            return jsonify({
+                "error": "No answered questions found"
+            }), 400
+
+        transcript_json_str = json.dumps(
+            transcript_data,
+            indent=2
+        )
+
+        report_data = gemini_client.generate_final_report(
+            transcript_json_str
+        )
+
+        report = supabase_client.upsert_feedback_report(
+            session_id=session_id,
+            overall_score=float(
+                report_data.get("overall_score", 0)
+            ),
+            topic_scores=report_data.get(
+                "topic_scores",
+                []
+            ),
+            summary_text=report_data.get(
+                "summary_text",
+                ""
+            )
+        )
+
+        if report is not None:
+            report_data["report_id"] = report.get("id")
+
+        return jsonify(report_data), 200
+
+    except Exception as e:
+        print(f"Error in end_interview: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/interview/report/<session_id>", methods=["GET"])
+def get_report(session_id):
+    try:
+        report = supabase_client.get_feedback_report(
+            session_id
+        )
+
+        if not report:
+            return jsonify({
+                "error": (
+                    "Feedback report not found for this session"
+                )
+            }), 404
+
+        return jsonify(report), 200
+
+    except Exception as e:
+        print(f"Error in get_report: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+# ==========================================
+# SERVER
+# ==========================================
+
+if __name__ == "__main__":
+    app.run(
+        host="127.0.0.1",
+        port=5001,
+        debug=True
+    )
