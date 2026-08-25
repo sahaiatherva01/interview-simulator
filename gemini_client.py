@@ -8,10 +8,11 @@ from google.genai import types
 from google.genai.errors import APIError, ClientError, ServerError
 
 
-# Load .env file explicitly from the project root directory
-base_dir = os.path.dirname(os.path.abspath(__file__))
-dotenv_path = os.path.join(base_dir, ".env")
-load_dotenv(dotenv_path)
+from pathlib import Path
+
+# Load .env file explicitly from the project root directory using pathlib
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
 

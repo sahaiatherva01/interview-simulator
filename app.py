@@ -7,8 +7,13 @@ from flask_cors import CORS
 from pypdf import PdfReader
 
 import supabase_client
-from supabase_client import SupabaseNotInitializedError
+from supabase_client import (
+    SupabaseNotConfiguredError,
+    SupabaseAuthError,
+    SupabaseServiceError
+)
 import gemini_client
+
 
 
 
@@ -77,13 +82,25 @@ def health():
 def handle_route_exception(e, operation="unknown"):
     print(f"Error in {operation}: {e}")
 
-    # 1. Supabase Initialization issues
-    if isinstance(e, SupabaseNotInitializedError):
+    # 1. Supabase custom exception types
+    if isinstance(e, SupabaseNotConfiguredError):
         return jsonify({
             "success": False,
-            "error": "SUPABASE_NOT_INITIALIZED",
-            "message": "Database client is not initialized. Please verify SUPABASE_URL and SUPABASE_KEY in .env."
+            "error": "SUPABASE_NOT_CONFIGURED",
+            "message": "Database configuration is missing. Please check your environment variables."
         }), 500
+    elif isinstance(e, SupabaseAuthError):
+        return jsonify({
+            "success": False,
+            "error": "SUPABASE_AUTH_ERROR",
+            "message": "Database authentication failed. Please verify your SUPABASE_KEY."
+        }), 401
+    elif isinstance(e, SupabaseServiceError):
+        return jsonify({
+            "success": False,
+            "error": "SUPABASE_SERVICE_ERROR",
+            "message": "Database service is temporarily unavailable."
+        }), 503
 
     # 2. Gemini-specific Quota or Rate-Limit errors
     elif isinstance(e, gemini_client.GeminiQuotaExceededError):
@@ -107,19 +124,33 @@ def handle_route_exception(e, operation="unknown"):
     )
 
     if is_db_error:
-        return jsonify({
-            "success": False,
-            "error": "DATABASE_ERROR",
-            "message": "Intervia couldn't access your interview data right now. Your current progress has not been discarded."
-        }), 503
+        msg = str(e).lower()
+        if any(kw in msg for kw in ("auth", "unauthorized", "api key", "invalid signature", "jwt", "401", "403")):
+            return jsonify({
+                "success": False,
+                "error": "SUPABASE_AUTH_ERROR",
+                "message": "Database authentication failed. Please verify your SUPABASE_KEY."
+            }), 401
+        else:
+            return jsonify({
+                "success": False,
+                "error": "SUPABASE_SERVICE_ERROR",
+                "message": "Database service is temporarily unavailable."
+            }), 503
 
     # 4. Standard check on RuntimeError
     if isinstance(e, RuntimeError):
         msg = str(e)
-        if any(kw in msg.lower() for kw in ("supabase is not initialized", "supabase client is not initialized")):
+        if any(kw in msg.lower() for kw in ("supabase is not configured", "supabase_not_configured")):
             return jsonify({
                 "success": False,
-                "error": "SUPABASE_NOT_INITIALIZED",
+                "error": "SUPABASE_NOT_CONFIGURED",
+                "message": "Database configuration is missing. Please check your environment variables."
+            }), 500
+        elif any(kw in msg.lower() for kw in ("supabase is not initialized", "supabase client is not initialized")):
+            return jsonify({
+                "success": False,
+                "error": "SUPABASE_AUTH_ERROR",
                 "message": "Database client is not initialized. Please verify SUPABASE_URL and SUPABASE_KEY in .env."
             }), 500
         elif any(kw in msg.lower() for kw in ("configuration", "credentials", "api key", "not initialized")):
@@ -143,10 +174,16 @@ def handle_route_exception(e, operation="unknown"):
 
     # 5. String-based fallback matches
     msg = str(e).lower()
-    if any(kw in msg for kw in ("supabase is not initialized", "supabase client is not initialized", "supabase_not_initialized")):
+    if "supabase is not configured" in msg or "supabase_not_configured" in msg:
         return jsonify({
             "success": False,
-            "error": "SUPABASE_NOT_INITIALIZED",
+            "error": "SUPABASE_NOT_CONFIGURED",
+            "message": "Database configuration is missing. Please check your environment variables."
+        }), 500
+    elif any(kw in msg for kw in ("supabase is not initialized", "supabase client is not initialized", "supabase_not_initialized")):
+        return jsonify({
+            "success": False,
+            "error": "SUPABASE_AUTH_ERROR",
             "message": "Database client is not initialized. Please verify SUPABASE_URL and SUPABASE_KEY in .env."
         }), 500
     elif "429" in msg or "resource exhausted" in msg:
@@ -179,6 +216,7 @@ def handle_route_exception(e, operation="unknown"):
         "error": "UNKNOWN_ERROR",
         "message": "Something went wrong while processing your request."
     }), 500
+
 
 
 

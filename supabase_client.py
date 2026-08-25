@@ -2,25 +2,40 @@ import os
 import re
 import uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 from dotenv import load_dotenv
 from supabase import create_client
 
 
-# Load .env file explicitly from the project root directory
-base_dir = os.path.dirname(os.path.abspath(__file__))
-dotenv_path = os.path.join(base_dir, ".env")
-load_dotenv(dotenv_path)
+# Load .env file explicitly from the project root directory using pathlib
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY")
 
+# Safe configuration check logs
+print(f"Supabase URL configured: {bool(SUPABASE_URL)}")
+print(f"Supabase key configured: {bool(SUPABASE_KEY)}")
+
 supabase = None
 init_error = None
+init_error_type = None  # "SUPABASE_NOT_CONFIGURED", "SUPABASE_AUTH_ERROR", "SUPABASE_SERVICE_ERROR"
 
 
-class SupabaseNotInitializedError(Exception):
-    """Raised when the Supabase client is requested but was not initialized."""
+class SupabaseNotConfiguredError(Exception):
+    """Raised when the database variables are missing or unconfigured."""
+    pass
+
+
+class SupabaseAuthError(Exception):
+    """Raised when connection is rejected due to invalid keys or credentials."""
+    pass
+
+
+class SupabaseServiceError(Exception):
+    """Raised when there is a connection timeout or network service error."""
     pass
 
 
@@ -50,10 +65,16 @@ if not _is_placeholder(SUPABASE_URL) and not _is_placeholder(
         )
     except Exception as e:
         init_error = e
+        msg = str(e).lower()
+        if any(kw in msg for kw in ("invalid api key", "invalid key", "auth", "401", "unauthorized", "signature")):
+            init_error_type = "SUPABASE_AUTH_ERROR"
+        else:
+            init_error_type = "SUPABASE_SERVICE_ERROR"
         print(
             f"WARNING: Could not initialize Supabase client: {e}"
         )
 else:
+    init_error_type = "SUPABASE_NOT_CONFIGURED"
     init_error = ValueError("SUPABASE_URL or SUPABASE_KEY is missing or contains placeholder values.")
     print(
         "WARNING: SUPABASE_URL or SUPABASE_KEY is missing. "
@@ -70,9 +91,19 @@ def is_configured() -> bool:
 
 def _require_client():
     if supabase is None:
-        raise SupabaseNotInitializedError(
-            f"Supabase client is not initialized. Configuration issue: {init_error}"
-        )
+        if init_error_type == "SUPABASE_NOT_CONFIGURED":
+            raise SupabaseNotConfiguredError(
+                "Supabase is not configured. Please add SUPABASE_URL and SUPABASE_KEY to your .env file."
+            )
+        elif init_error_type == "SUPABASE_AUTH_ERROR":
+            raise SupabaseAuthError(
+                f"Supabase authentication failed. Invalid API key: {init_error}"
+            )
+        else:
+            raise SupabaseServiceError(
+                f"Database service is temporarily unavailable: {init_error}"
+            )
+
 
 
 

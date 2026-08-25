@@ -78,17 +78,21 @@ function handleApiError(error, retryCallback) {
     } else if (code === "AI_QUOTA_EXCEEDED") {
         title = "AI Limit Reached";
         message = "Intervia AI is temporarily unavailable because the AI request limit has been reached. Your interview progress has been saved. Please try again shortly.";
-    } else if (code === "SUPABASE_NOT_INITIALIZED") {
+    } else if (code === "SUPABASE_NOT_CONFIGURED") {
         title = "Configuration Issue";
-        message = "The application is missing a required server configuration. Please check the environment configuration.";
+        message = "The application is missing a required database configuration. Please check the environment configuration.";
         showRetry = false;
+    } else if (code === "SUPABASE_AUTH_ERROR") {
+        title = "Authentication Failure";
+        message = "Intervia could not authenticate with the database. Please verify your SUPABASE_KEY in .env.";
+        showRetry = false;
+    } else if (code === "SUPABASE_SERVICE_ERROR" || code === "DATABASE_ERROR") {
+        title = "Database Service Unavailable";
+        message = "Intervia couldn't access your interview data right now. Your current progress has not been discarded.";
     } else if (code === "AI_CONFIG_ERROR") {
         title = "Configuration Issue";
         message = "The application is missing a required server configuration. Please check the environment configuration.";
         showRetry = false;
-    } else if (code === "DATABASE_ERROR") {
-        title = "Database Service Unavailable";
-        message = "Intervia couldn't access your interview data right now. Your current progress has not been discarded.";
     } else if (code === "NETWORK_ERROR" || message.toLowerCase().includes("fetch") || message.toLowerCase().includes("network") || message.toLowerCase().includes("failed to fetch")) {
         title = "Connection Lost";
         message = "Unable to reach the service. Check your connection and try again.";
@@ -98,9 +102,13 @@ function handleApiError(error, retryCallback) {
     } else {
         // Fallback string-based checks
         const msgLower = message.toLowerCase();
-        if (msgLower.includes("supabase is not initialized") || msgLower.includes("supabase client is not initialized") || msgLower.includes("supabase_not_initialized")) {
+        if (msgLower.includes("supabase is not configured") || msgLower.includes("supabase_not_configured")) {
             title = "Configuration Issue";
-            message = "The application is missing a required server configuration. Please check the environment configuration.";
+            message = "The application is missing a required database configuration. Please check the environment configuration.";
+            showRetry = false;
+        } else if (msgLower.includes("supabase is not initialized") || msgLower.includes("supabase client is not initialized") || msgLower.includes("supabase_not_initialized") || msgLower.includes("supabase authentication failed")) {
+            title = "Authentication Failure";
+            message = "Intervia could not authenticate with the database. Please verify your SUPABASE_KEY in .env.";
             showRetry = false;
         } else if (msgLower.includes("api key") || msgLower.includes("config_error") || msgLower.includes("configuration issue")) {
             title = "Configuration Issue";
