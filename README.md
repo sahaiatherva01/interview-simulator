@@ -158,5 +158,3 @@ IntervAI is designed to minimize unnecessary AI requests:
 - 🔍 Advanced performance insights
 
 ---
-
-<p align="center">Built with ❤️ by <a href="https://github.com/sahaiatherva01">Sarthak Sahai</a></p>
