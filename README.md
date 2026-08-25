@@ -1,44 +1,35 @@
-# Intervia
+# IntervAI
 
-AI-powered interview simulator that analyzes resumes, generates personalized questions, conducts adaptive interviews, and provides AI-driven feedback.
+**AI-powered interview simulator** that analyzes resumes, generates personalized questions, conducts adaptive interviews, and delivers AI-driven feedback — helping candidates practice and improve before the real thing.
 
-## Features
+---
 
-- Resume based interview questions
-- Technical and behavioral questions
-- Adaptive follow-up questions
-- AI powered interview evaluation
-- Performance scoring and feedback
-- Supabase database and storage
-- Gemini-powered AI pipeline
-- Clean, responsive web interface
+##  Features
 
-## Tech Stack
+- 📄 **Resume-based interview questions** — tailored to the candidate's actual background
+- 💻 **Technical & behavioral questions** — covers both skill assessment and soft-skill evaluation
+- 🔄 **Adaptive follow-up questions** — probes deeper based on prior answers
+- 🤖 **AI-powered interview evaluation** — objective, consistent feedback
+- 📊 **Performance scoring and feedback** — clear, actionable results
+- 🗄️ **Supabase database and storage** — reliable backend infrastructure
+- ⚡ **Gemini-powered AI pipeline** — efficient, request-conscious design
+- 🎨 **Clean, responsive web interface** — smooth experience across devices
 
-**Frontend**
-- HTML5
-- CSS3
-- JavaScript
+---
 
-**Backend**
-- Python
-- Flask
-- REST APIs
+##  Tech Stack
 
-**AI**
-- Google Gemini API
-- Resume parsing
-- Question generation
-- Adaptive follow-ups
-- Interview evaluation
+| Layer | Technologies |
+|---|---|
+| **Frontend** | HTML5, CSS3, JavaScript |
+| **Backend** | Python, Flask, REST APIs |
+| **AI** | Google Gemini API, Resume Parsing, Question Generation, Adaptive Follow-ups, Interview Evaluation |
+| **Database & Storage** | Supabase |
+| **Other** | PyPDF |
 
-**Database & Storage**
-- Supabase
+---
 
-**Other**
-- PyPDF
-
-## How It Works
+##  How It Works
 
 ```text
 Resume Upload
@@ -56,10 +47,12 @@ AI Evaluation
 Performance Report
 ```
 
-## Project Structure
+---
+
+##  Project Structure
 
 ```text
-Intervia/
+IntervAI/
 │
 ├── static/
 │   ├── app.js
@@ -76,13 +69,15 @@ Intervia/
 └── README.md
 ```
 
-## Getting Started
+---
+
+##  Getting Started
 
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/sahaiatherva01/Intervia.git
-cd Intervia
+git clone https://github.com/sahaiatherva01/IntervAI.git
+cd IntervAI
 ```
 
 ### 2. Create a virtual environment
@@ -114,7 +109,7 @@ SUPABASE_URL=your_supabase_project_url
 SUPABASE_KEY=your_supabase_key
 ```
 
-Never commit `.env` or expose API keys publicly.
+> ⚠️ Never commit `.env` or expose API keys publicly.
 
 ### 5. Configure Supabase
 
@@ -126,33 +121,42 @@ Run the SQL commands from `supabase_schema.sql` and configure the required Supab
 python app.py
 ```
 
-Open:
+Then open:
 
 ```text
 http://127.0.0.1:5001
 ```
 
-## AI Pipeline
+---
 
-Intervia is designed to reduce unnecessary AI requests:
+##  AI Pipeline
+
+IntervAI is designed to minimize unnecessary AI requests:
 
 - Resume information is extracted in a structured format.
-- Initial interview questions are generated as a question bank.
+- Initial interview questions are generated as a question bank upfront.
 - Follow-up questions are generated only when deeper probing is required.
-- Final evaluation is generated from the completed interview context.
+- Final evaluation is generated once from the complete interview context.
 - Temporary Gemini rate-limit errors are handled with controlled retries.
 
-## Security
+---
+
+##  Security
 
 - API keys are stored in environment variables.
-- `.env` is excluded from Git.
+- `.env` is excluded from Git via `.gitignore`.
 - Credentials are never hard-coded.
-- Internal API errors and sensitive information are not exposed to users.
+- Internal API errors and sensitive information are not exposed to end users.
 
-## Future Improvements
+---
 
-- Voice-based interview mode
-- Interview history and analytics
-- Multiple interview modes
-- Candidate benchmarking
-- Advanced performance insights
+##  Future Improvements
+
+- 📈 Interview history and analytics
+- 🎯 Multiple interview modes
+- 🏆 Candidate benchmarking
+- 🔍 Advanced performance insights
+
+---
+
+<p align="center">Built with ❤️ by <a href="https://github.com/sahaiatherva01">Sarthak Sahai</a></p>
