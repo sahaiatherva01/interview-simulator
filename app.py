@@ -7,7 +7,9 @@ from flask_cors import CORS
 from pypdf import PdfReader
 
 import supabase_client
+from supabase_client import SupabaseNotInitializedError
 import gemini_client
+
 
 
 app = Flask(__name__, static_folder="static")
@@ -74,7 +76,17 @@ def health():
 
 def handle_route_exception(e, operation="unknown"):
     print(f"Error in {operation}: {e}")
-    if isinstance(e, gemini_client.GeminiQuotaExceededError):
+
+    # 1. Supabase Initialization issues
+    if isinstance(e, SupabaseNotInitializedError):
+        return jsonify({
+            "success": False,
+            "error": "SUPABASE_NOT_INITIALIZED",
+            "message": "Database client is not initialized. Please verify SUPABASE_URL and SUPABASE_KEY in .env."
+        }), 500
+
+    # 2. Gemini-specific Quota or Rate-Limit errors
+    elif isinstance(e, gemini_client.GeminiQuotaExceededError):
         return jsonify({
             "success": False,
             "error": "AI_QUOTA_EXCEEDED",
@@ -86,9 +98,31 @@ def handle_route_exception(e, operation="unknown"):
             "error": "AI_RATE_LIMITED",
             "message": "AI is temporarily busy. Your progress is saved. Try again."
         }), 429
-    elif isinstance(e, RuntimeError):
+
+    # 3. Detect general PostgREST / Supabase database connection issues
+    error_class_name = e.__class__.__name__
+    is_db_error = any(
+        kw in error_class_name.lower()
+        for kw in ("postgrest", "supabase", "gotrue", "storageapi")
+    )
+
+    if is_db_error:
+        return jsonify({
+            "success": False,
+            "error": "DATABASE_ERROR",
+            "message": "Intervia couldn't access your interview data right now. Your current progress has not been discarded."
+        }), 503
+
+    # 4. Standard check on RuntimeError
+    if isinstance(e, RuntimeError):
         msg = str(e)
-        if any(kw in msg.lower() for kw in ("configuration", "credentials", "api key", "not initialized")):
+        if any(kw in msg.lower() for kw in ("supabase is not initialized", "supabase client is not initialized")):
+            return jsonify({
+                "success": False,
+                "error": "SUPABASE_NOT_INITIALIZED",
+                "message": "Database client is not initialized. Please verify SUPABASE_URL and SUPABASE_KEY in .env."
+            }), 500
+        elif any(kw in msg.lower() for kw in ("configuration", "credentials", "api key", "not initialized")):
             return jsonify({
                 "success": False,
                 "error": "AI_CONFIG_ERROR",
@@ -98,7 +132,7 @@ def handle_route_exception(e, operation="unknown"):
             return jsonify({
                 "success": False,
                 "error": "NETWORK_ERROR",
-                "message": "Unable to reach the AI service. Check your connection and try again."
+                "message": "Unable to reach the service. Check your connection and try again."
             }), 503
         else:
             return jsonify({
@@ -106,37 +140,46 @@ def handle_route_exception(e, operation="unknown"):
                 "error": "SERVER_ERROR",
                 "message": "The AI service is temporarily unavailable. Please try again."
             }), 503
-    else:
-        msg = str(e).lower()
-        if "429" in msg or "resource exhausted" in msg:
-            if any(k in msg for k in ("daily", "quota", "free tier", "limit exceeded")):
-                return jsonify({
-                    "success": False,
-                    "error": "AI_QUOTA_EXCEEDED",
-                    "message": "Intervia AI is temporarily unavailable because the AI request limit has been reached. Your interview progress has been saved. Please try again shortly."
-                }), 429
-            return jsonify({
-                "success": False,
-                "error": "AI_RATE_LIMITED",
-                "message": "AI is temporarily busy. Your progress is saved. Try again."
-            }), 429
-        elif any(kw in msg for kw in ("connection", "network", "reach", "unavailable", "timeout")):
-            return jsonify({
-                "success": False,
-                "error": "NETWORK_ERROR",
-                "message": "Unable to reach the AI service. Check your connection and try again."
-            }), 503
-        elif any(kw in msg for kw in ("config", "api key", "credentials")):
-            return jsonify({
-                "success": False,
-                "error": "AI_CONFIG_ERROR",
-                "message": "AI configuration is unavailable. Please check the server configuration."
-            }), 500
+
+    # 5. String-based fallback matches
+    msg = str(e).lower()
+    if any(kw in msg for kw in ("supabase is not initialized", "supabase client is not initialized", "supabase_not_initialized")):
         return jsonify({
             "success": False,
-            "error": "UNKNOWN_ERROR",
-            "message": "Something went wrong while processing your request."
+            "error": "SUPABASE_NOT_INITIALIZED",
+            "message": "Database client is not initialized. Please verify SUPABASE_URL and SUPABASE_KEY in .env."
         }), 500
+    elif "429" in msg or "resource exhausted" in msg:
+        if any(k in msg for k in ("daily", "quota", "free tier", "limit exceeded")):
+            return jsonify({
+                "success": False,
+                "error": "AI_QUOTA_EXCEEDED",
+                "message": "Intervia AI is temporarily unavailable because the AI request limit has been reached. Your interview progress has been saved. Please try again shortly."
+            }), 429
+        return jsonify({
+            "success": False,
+            "error": "AI_RATE_LIMITED",
+            "message": "AI is temporarily busy. Your progress is saved. Try again."
+        }), 429
+    elif any(kw in msg for kw in ("connection", "network", "reach", "unavailable", "timeout")):
+        return jsonify({
+            "success": False,
+            "error": "NETWORK_ERROR",
+            "message": "Unable to reach the service. Check your connection and try again."
+        }), 503
+    elif any(kw in msg for kw in ("config", "api key", "credentials")):
+        return jsonify({
+            "success": False,
+            "error": "AI_CONFIG_ERROR",
+            "message": "AI configuration is unavailable. Please check the server configuration."
+        }), 500
+
+    return jsonify({
+        "success": False,
+        "error": "UNKNOWN_ERROR",
+        "message": "Something went wrong while processing your request."
+    }), 500
+
 
 
 # ==========================================
@@ -187,8 +230,8 @@ def upload_resume():
         }), 201
 
     except Exception as e:
-        print(f"Error in upload_resume: {e}")
-        return jsonify({"error": str(e)}), 500
+        return handle_route_exception(e, "upload_resume")
+
 
 
 @app.route("/api/parse-resume", methods=["POST"])
@@ -395,8 +438,8 @@ def start_interview():
         }), 200
 
     except Exception as e:
-        print(f"Error in start_interview: {e}")
-        return jsonify({"error": str(e)}), 500
+        return handle_route_exception(e, "start_interview")
+
 
 
 @app.route("/api/interview/answer", methods=["POST"])
@@ -764,8 +807,8 @@ def get_report(session_id):
         return jsonify(report), 200
 
     except Exception as e:
-        print(f"Error in get_report: {e}")
-        return jsonify({"error": str(e)}), 500
+        return handle_route_exception(e, "get_report")
+
 
 
 # ==========================================

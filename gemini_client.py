@@ -8,9 +8,13 @@ from google.genai import types
 from google.genai.errors import APIError, ClientError, ServerError
 
 
-load_dotenv()
+# Load .env file explicitly from the project root directory
+base_dir = os.path.dirname(os.path.abspath(__file__))
+dotenv_path = os.path.join(base_dir, ".env")
+load_dotenv(dotenv_path)
 
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY")
+
 
 # Fast/light model for resume parsing; stronger Flash models are used
 # for interview reasoning where they provide more value.

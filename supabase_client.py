@@ -7,12 +7,21 @@ from dotenv import load_dotenv
 from supabase import create_client
 
 
-load_dotenv()
+# Load .env file explicitly from the project root directory
+base_dir = os.path.dirname(os.path.abspath(__file__))
+dotenv_path = os.path.join(base_dir, ".env")
+load_dotenv(dotenv_path)
 
 SUPABASE_URL = os.getenv("SUPABASE_URL")
 SUPABASE_KEY = os.getenv("SUPABASE_KEY")
 
 supabase = None
+init_error = None
+
+
+class SupabaseNotInitializedError(Exception):
+    """Raised when the Supabase client is requested but was not initialized."""
+    pass
 
 
 def _is_placeholder(value: str | None) -> bool:
@@ -40,10 +49,12 @@ if not _is_placeholder(SUPABASE_URL) and not _is_placeholder(
             SUPABASE_KEY
         )
     except Exception as e:
+        init_error = e
         print(
             f"WARNING: Could not initialize Supabase client: {e}"
         )
 else:
+    init_error = ValueError("SUPABASE_URL or SUPABASE_KEY is missing or contains placeholder values.")
     print(
         "WARNING: SUPABASE_URL or SUPABASE_KEY is missing. "
         "Supabase operations will fail."
@@ -59,10 +70,10 @@ def is_configured() -> bool:
 
 def _require_client():
     if supabase is None:
-        raise RuntimeError(
-            "Supabase is not initialized. Configure SUPABASE_URL "
-            "and SUPABASE_KEY in .env and restart Flask."
+        raise SupabaseNotInitializedError(
+            f"Supabase client is not initialized. Configuration issue: {init_error}"
         )
+
 
 
 def _clean_filename(file_name: str) -> str:

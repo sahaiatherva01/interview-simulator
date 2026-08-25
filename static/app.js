@@ -53,32 +53,86 @@ function showErrorOverlay(title, message, retryCallback) {
     document.getElementById("error-title").innerText = title;
     document.getElementById("error-desc").innerText = message;
     pendingRetryAction = retryCallback;
+    
+    const retryBtn = document.getElementById("error-retry-btn");
+    if (retryCallback) {
+        retryBtn.classList.remove("hidden");
+    } else {
+        retryBtn.classList.add("hidden");
+    }
+    
     document.getElementById("error-overlay").classList.remove("hidden");
 }
 
 function handleApiError(error, retryCallback) {
-    let title = "AI Service Error";
+    let title = "Service Error";
     let message = error.message || "An unexpected error occurred.";
+    let showRetry = true;
 
-    if (message.includes("AI_RATE_LIMITED") || error.error === "AI_RATE_LIMITED") {
-        title = "AI is Temporarily Busy";
-        message = "AI is temporarily busy. Your progress is saved. Try again.";
-    } else if (message.includes("AI_QUOTA_EXCEEDED") || error.error === "AI_QUOTA_EXCEEDED") {
+    // Check code or message to categorize correctly
+    const code = error.code || "";
+    
+    if (code === "AI_RATE_LIMITED") {
+        title = "AI Service Unavailable";
+        message = "Intervia couldn't reach the AI service right now.";
+    } else if (code === "AI_QUOTA_EXCEEDED") {
         title = "AI Limit Reached";
         message = "Intervia AI is temporarily unavailable because the AI request limit has been reached. Your interview progress has been saved. Please try again shortly.";
-    } else if (message.includes("AI_CONFIG_ERROR") || error.error === "AI_CONFIG_ERROR") {
-        title = "AI Configuration Error";
-        message = "AI configuration is unavailable. Please check the server configuration.";
-    } else if (message.includes("NETWORK_ERROR") || error.error === "NETWORK_ERROR" || message.toLowerCase().includes("fetch") || message.toLowerCase().includes("network") || message.toLowerCase().includes("failed to fetch")) {
+    } else if (code === "SUPABASE_NOT_INITIALIZED") {
+        title = "Configuration Issue";
+        message = "The application is missing a required server configuration. Please check the environment configuration.";
+        showRetry = false;
+    } else if (code === "AI_CONFIG_ERROR") {
+        title = "Configuration Issue";
+        message = "The application is missing a required server configuration. Please check the environment configuration.";
+        showRetry = false;
+    } else if (code === "DATABASE_ERROR") {
+        title = "Database Service Unavailable";
+        message = "Intervia couldn't access your interview data right now. Your current progress has not been discarded.";
+    } else if (code === "NETWORK_ERROR" || message.toLowerCase().includes("fetch") || message.toLowerCase().includes("network") || message.toLowerCase().includes("failed to fetch")) {
         title = "Connection Lost";
-        message = "Unable to reach the AI service. Check your connection and try again.";
-    } else if (message.includes("SERVER_ERROR") || error.error === "SERVER_ERROR") {
+        message = "Unable to reach the service. Check your connection and try again.";
+    } else if (code === "SERVER_ERROR") {
         title = "AI Service Unavailable";
         message = "The AI service is temporarily unavailable. Please try again.";
+    } else {
+        // Fallback string-based checks
+        const msgLower = message.toLowerCase();
+        if (msgLower.includes("supabase is not initialized") || msgLower.includes("supabase client is not initialized") || msgLower.includes("supabase_not_initialized")) {
+            title = "Configuration Issue";
+            message = "The application is missing a required server configuration. Please check the environment configuration.";
+            showRetry = false;
+        } else if (msgLower.includes("api key") || msgLower.includes("config_error") || msgLower.includes("configuration issue")) {
+            title = "Configuration Issue";
+            message = "The application is missing a required server configuration. Please check the environment configuration.";
+            showRetry = false;
+        } else if (msgLower.includes("quota")) {
+            title = "AI Limit Reached";
+            message = "Intervia AI is temporarily unavailable because the AI request limit has been reached. Your interview progress has been saved. Please try again shortly.";
+            showRetry = true;
+        } else if (msgLower.includes("rate") || msgLower.includes("busy") || msgLower.includes("429")) {
+            title = "AI Service Unavailable";
+            message = "Intervia couldn't reach the AI service right now.";
+            showRetry = true;
+        } else if (msgLower.includes("database") || msgLower.includes("supabase") || msgLower.includes("postgrest")) {
+            title = "Database Service Unavailable";
+            message = "Intervia couldn't access your interview data right now. Your current progress has not been discarded.";
+            showRetry = true;
+        }
     }
 
-    showErrorOverlay(title, message, retryCallback);
+    showErrorOverlay(title, message, showRetry ? retryCallback : null);
 }
+
+async function checkResponse(res, defaultMsg) {
+    if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        const errorObj = new Error(err.message || err.error || defaultMsg);
+        errorObj.code = err.error;
+        throw errorObj;
+    }
+}
+
 
 
 
@@ -513,10 +567,7 @@ async function step1UploadResume() {
             body: uploadData
         });
 
-        if (!uploadRes.ok) {
-            const err = await uploadRes.json().catch(() => ({}));
-            throw new Error(err.message || err.error || "Upload failed");
-        }
+        await checkResponse(uploadRes, "Upload failed");
 
         const uploadResult = await uploadRes.json();
         resumeId = uploadResult.resume_id;
@@ -555,10 +606,7 @@ async function step2ParseResume() {
             body: JSON.stringify({ resume_id: resumeId })
         });
 
-        if (!parseRes.ok) {
-            const err = await parseRes.json().catch(() => ({}));
-            throw new Error(err.message || err.error || "Parsing failed");
-        }
+        await checkResponse(parseRes, "Parsing failed");
 
         stepParse.className = "step-item complete";
         stepParse.querySelector("i").className = "fa-solid fa-circle-check";
@@ -598,10 +646,7 @@ async function step3GenerateQuestionBank() {
             })
         });
 
-        if (!bankRes.ok) {
-            const err = await bankRes.json().catch(() => ({}));
-            throw new Error(err.message || err.error || "Question bank generation failed");
-        }
+        await checkResponse(bankRes, "Question bank generation failed");
 
         const bankResult = await bankRes.json();
         sessionId = bankResult.session_id;
@@ -644,10 +689,7 @@ async function step4StartInterview() {
             })
         });
 
-        if (!startRes.ok) {
-            const err = await startRes.json().catch(() => ({}));
-            throw new Error(err.message || err.error || "Start failed");
-        }
+        await checkResponse(startRes, "Start failed");
 
         const startResult = await startRes.json();
         currentQuestionId = startResult.question_id;
@@ -713,10 +755,7 @@ async function submitAnswer(answerText) {
             })
         });
         
-        if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err.message || err.error || "Submit failed");
-        }
+        await checkResponse(res, "Submit failed");
         
         const result = await res.json();
         thinkingOverlay.classList.add("hidden");
@@ -777,10 +816,7 @@ async function endInterview() {
             body: JSON.stringify({ session_id: sessionId })
         });
         
-        if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err.message || err.error || "Failed to generate report");
-        }
+        await checkResponse(res, "Failed to generate report");
         
         const report = await res.json();
         renderFeedbackReport(report);
