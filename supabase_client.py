@@ -39,6 +39,12 @@ class SupabaseServiceError(Exception):
     pass
 
 
+class SupabaseStoragePermissionError(Exception):
+    """Raised when the backend key lacks permission to access a storage bucket."""
+    pass
+
+
+
 def _is_placeholder(value: str | None) -> bool:
     if not value:
         return True
@@ -87,6 +93,19 @@ BUCKET_NAME = "resumes"
 
 def is_configured() -> bool:
     return supabase is not None
+
+
+def check_connection() -> bool:
+    """Perform a lightweight database query to test connection and authorization status."""
+    if supabase is None:
+        return False
+    try:
+        supabase.table("resumes").select("id").limit(1).execute()
+        return True
+    except Exception as e:
+        print(f"WARNING: Supabase connection check failed: {e}")
+        return False
+
 
 
 def _require_client():
@@ -143,6 +162,11 @@ def upload_resume(
             }
         )
     except Exception as e:
+        msg = str(e).lower()
+        if any(kw in msg for kw in ("unauthorized", "permission", "401", "403", "forbidden")):
+            raise SupabaseStoragePermissionError(
+                f"Storage access denied. Backend key lacks permission to upload to bucket '{BUCKET_NAME}': {e}"
+            )
         raise RuntimeError(
             "Could not upload resume to Supabase Storage. "
             f"Make sure a bucket named '{BUCKET_NAME}' exists "

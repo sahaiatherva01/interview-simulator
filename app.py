@@ -10,7 +10,8 @@ import supabase_client
 from supabase_client import (
     SupabaseNotConfiguredError,
     SupabaseAuthError,
-    SupabaseServiceError
+    SupabaseServiceError,
+    SupabaseStoragePermissionError
 )
 import gemini_client
 
@@ -71,12 +72,23 @@ def index():
 
 @app.route("/api/health", methods=["GET"])
 def health():
-    """Simple backend health check."""
+    """backend health check with dynamic connection diagnostics."""
+    supabase_ok = supabase_client.is_configured()
+    gemini_ok = gemini_client.is_configured()
+    supabase_conn = False
+
+    if supabase_ok:
+        supabase_conn = supabase_client.check_connection()
+
+    status = "ok" if (supabase_ok and gemini_ok and supabase_conn) else "error"
+
     return jsonify({
-        "status": "ok",
-        "supabase_configured": supabase_client.is_configured(),
-        "gemini_configured": gemini_client.is_configured(),
+        "status": status,
+        "supabase_configured": supabase_ok,
+        "gemini_configured": gemini_ok,
+        "supabase_connection": supabase_conn
     }), 200
+
 
 
 def handle_route_exception(e, operation="unknown"):
@@ -95,6 +107,12 @@ def handle_route_exception(e, operation="unknown"):
             "error": "SUPABASE_AUTH_ERROR",
             "message": "Database authentication failed. Please verify your SUPABASE_KEY."
         }), 401
+    elif isinstance(e, SupabaseStoragePermissionError):
+        return jsonify({
+            "success": False,
+            "error": "STORAGE_PERMISSION_ERROR",
+            "message": "Resume storage is unavailable due to permission settings."
+        }), 403
     elif isinstance(e, SupabaseServiceError):
         return jsonify({
             "success": False,
@@ -125,7 +143,13 @@ def handle_route_exception(e, operation="unknown"):
 
     if is_db_error:
         msg = str(e).lower()
-        if any(kw in msg for kw in ("auth", "unauthorized", "api key", "invalid signature", "jwt", "401", "403")):
+        if any(kw in msg for kw in ("permission denied", "violates row-level security policy", "policy", "403", "forbidden")):
+            return jsonify({
+                "success": False,
+                "error": "DATABASE_PERMISSION_ERROR",
+                "message": "Database access denied. Please verify your Row Level Security (RLS) policies."
+            }), 403
+        elif any(kw in msg for kw in ("auth", "unauthorized", "api key", "invalid signature", "jwt", "401")):
             return jsonify({
                 "success": False,
                 "error": "SUPABASE_AUTH_ERROR",
