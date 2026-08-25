@@ -23,7 +23,7 @@
 |---|---|
 | **Frontend** | HTML5, CSS3, JavaScript |
 | **Backend** | Python, Flask, REST APIs |
-| **AI** | Google Gemini API, Resume Parsing, Question Generation, Adaptive Follow-ups, Interview Evaluation |
+| **AI** | Google Gemini API, Performance scoring and feedback, Resume Parsing, Question Generation, Adaptive Follow-ups, Interview Evaluation |
 | **Database & Storage** | Supabase |
 | **Other** | PyPDF |
 
